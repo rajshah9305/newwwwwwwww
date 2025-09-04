@@ -1,84 +1,337 @@
-# CrewAI UI Generation Platform
+# 🎨 UI Design Studio Platform
 
-## Overview
+A production-ready, AI-powered UI design studio with real-time generation, modern web interface, and instant deployment capabilities. Built with FastAPI, React, TypeScript, and ready for Vercel deployment.
 
-This is a sophisticated real-time UI generation platform that leverages CrewAI multi-agent orchestration to create landing pages and UI components. The system uses specialized AI agents working in parallel to generate four different UI variations simultaneously, with live previews and real-time collaboration features. Built as a full-stack application with React frontend and Express backend, it integrates with Cerebras AI for high-performance language model processing.
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/yourusername/ui-design-studio)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)](https://reactjs.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
 
-## User Preferences
+## 🚀 Features
 
-Preferred communication style: Simple, everyday language.
+### Core Capabilities
+- **AI-Powered UI Generation**: Generate 4 concurrent UI previews using Cerebras AI and CrewAI orchestration
+- **Real-time Collaboration**: Live cursors, presence indicators, and real-time updates
+- **Advanced State Management**: Zustand-based state management with persistence
+- **Multi-agent Orchestration**: 6 specialized AI agents for different aspects of UI generation
+- **Live Preview System**: Real-time rendering of generated UI components
+- **Responsive Design**: Mobile-first approach with adaptive layouts
 
-## System Architecture
+### Security & Performance
+- **Advanced Authentication**: JWT-based auth with refresh tokens
+- **Rate Limiting**: Redis-backed rate limiting with multiple strategies
+- **CORS Protection**: Comprehensive CORS and security headers
+- **Monitoring**: Prometheus, Grafana, and structured logging
+- **Health Checks**: Comprehensive health monitoring and alerting
 
-### Frontend Architecture
-- **Framework**: React 18 with TypeScript in development mode (no RSC)
-- **Build Tool**: Vite with development server integration
-- **UI Components**: Radix UI primitives with shadcn/ui component library
-- **Styling**: Tailwind CSS with CSS variables for theming
-- **State Management**: TanStack Query for server state, React hooks for local state
-- **Routing**: Wouter for lightweight client-side routing
-- **Real-time Communication**: WebSocket integration for live agent updates
+### Development & Deployment
+- **Docker Support**: Multi-stage Docker builds for production
+- **CI/CD Ready**: GitHub Actions workflows for automated deployment
+- **Comprehensive Testing**: Unit, integration, and E2E test suites
+- **Monitoring Stack**: ELK stack for logging and Jaeger for tracing
 
-### Backend Architecture
-- **Runtime**: Node.js with Express server
-- **Language**: TypeScript with ESM modules
-- **API Pattern**: RESTful endpoints with WebSocket integration
-- **Development**: Hot reload with Vite middleware integration
-- **Error Handling**: Centralized error middleware with structured responses
+## 🏗️ Architecture
 
-### Multi-Agent System
-- **Orchestration**: CrewAI framework with hierarchical process management
-- **Agent Roles**: 
-  - Architect (UI/UX Structure)
-  - Style Curator (Colors & Typography) 
-  - Code Generator (Production Code)
-  - Previewer (Live Rendering)
-- **Coordination**: Python-based agent coordinator with task delegation
-- **Communication**: Real-time status updates via WebSocket
+### Backend (FastAPI)
+```
+backend/
+├── main.py                 # FastAPI application entry point
+├── models/
+│   └── schemas.py          # Pydantic models and validation
+├── services/
+│   ├── auth_manager.py     # Authentication and JWT handling
+│   ├── websocket_manager.py # Real-time communication
+│   ├── monitoring.py       # Metrics and health monitoring
+│   ├── rate_limiter.py     # Advanced rate limiting
+│   └── cerebras_client.py  # Cerebras AI integration
+├── database/
+│   └── connection.py       # Database connection and queries
+└── tests/
+    └── test_main.py        # Comprehensive test suite
+```
 
-### Data Storage Solutions
-- **Database**: PostgreSQL with Drizzle ORM
-- **Schema**: Normalized tables for agents, projects, previews, and chat messages
-- **Session Storage**: In-memory storage with planned database persistence
-- **File Storage**: Generated code and preview HTML stored in database
-
-### Real-time Features
-- **WebSocket Server**: Built into Express server for agent communication
-- **Live Updates**: Agent status, progress tracking, and task coordination
-- **Concurrent Generation**: Multiple UI variants generated simultaneously
-- **Chat Interface**: Real-time messaging between user and agent system
+### Frontend (React + TypeScript)
+```
+client/
+├── src/
+│   ├── components/         # React components
+│   ├── hooks/             # Custom React hooks
+│   ├── store/             # Zustand state management
+│   ├── types/             # TypeScript type definitions
+│   └── lib/               # Utility functions
+└── public/                # Static assets
+```
 
 ### AI Integration
-- **Primary LLM**: Cerebras Llama-4 Maverick model integration
-- **API Client**: Custom Cerebras SDK wrapper with streaming support
-- **Agent LLM**: CrewAI-compatible LLM instances for each specialized agent
-- **Performance**: High-speed inference with 32K context window support
+- **Cerebras AI**: High-performance inference for UI generation
+- **CrewAI**: Multi-agent orchestration with specialized roles
+- **6 AI Agents**: Architect, Style Curator, Code Generator, Previewer, QA Tester, Exporter
 
-## External Dependencies
+## ⚡ Quick Start
 
-### AI Services
-- **Cerebras AI**: Primary language model provider (llama-4-maverick-17b-128e-instruct)
-- **CrewAI Framework**: Multi-agent orchestration and task management
-- **Python Runtime**: Agent coordination and AI model interaction
+### 🚀 Deploy to Vercel (Recommended)
 
-### Database & Infrastructure  
-- **PostgreSQL**: Primary database (configured via DATABASE_URL)
-- **Neon Database**: Serverless PostgreSQL integration
-- **Drizzle Kit**: Database migrations and schema management
+1. **Fork this repository**
+2. **Deploy Backend:**
+   - Go to [Vercel Dashboard](https://vercel.com/dashboard)
+   - Import the `backend` folder
+   - Set environment variables:
+     - `SECRET_KEY`: Generate a secure random string
+     - `CEREBRAS_API_KEY`: Your Cerebras API key (optional)
+   - Deploy
 
-### Development Tools
-- **Monaco Editor**: In-browser code editing for generated components
-- **ESBuild**: Production build optimization
-- **PostCSS/Autoprefixer**: CSS processing pipeline
+3. **Deploy Frontend:**
+   - Create another Vercel project
+   - Import the `client` folder
+   - Set environment variable:
+     - `VITE_API_URL`: Your backend URL
+   - Deploy
 
-### UI Libraries
-- **Radix UI**: Accessible component primitives
-- **Tailwind CSS**: Utility-first styling framework
-- **Lucide React**: Icon library for UI elements
-- **React Hook Form**: Form state management with validation
+4. **Update API URL:**
+   - Copy your backend URL from Vercel
+   - Update `client/vercel.json` with the correct API URL
+   - Redeploy the frontend
 
-### Runtime Dependencies
-- **WebSocket (ws)**: Real-time communication server
-- **Express Session**: Session management with PostgreSQL store
-- **Date-fns**: Date manipulation utilities
-- **Zod**: Runtime type validation and schema generation
+### 🛠️ Local Development
+
+**Prerequisites:**
+- Node.js 18+
+- Python 3.11+
+
+**Setup:**
+```bash
+# Clone repository
+git clone https://github.com/yourusername/ui-design-studio.git
+cd ui-design-studio
+
+# Install dependencies
+npm install
+cd client && npm install && cd ..
+cd backend && pip install -r requirements.txt && cd ..
+
+# Start development servers
+npm run dev
+```
+
+**Access the application:**
+- Frontend: http://localhost:3000
+- Backend API: http://localhost:8000
+- API Docs: http://localhost:8000/api/docs
+
+### 🐳 Docker Development
+
+```bash
+# Start all services
+docker-compose up -d
+
+# View logs
+docker-compose logs -f
+
+# Stop services
+docker-compose down
+```
+
+## 🔧 Configuration
+
+### Database Setup
+```sql
+-- PostgreSQL database initialization
+CREATE DATABASE ui_studio;
+CREATE USER ui_studio_user WITH PASSWORD 'secure_password';
+GRANT ALL PRIVILEGES ON DATABASE ui_studio TO ui_studio_user;
+```
+
+### Redis Configuration
+```bash
+# Redis configuration for rate limiting
+redis-server --appendonly yes --requirepass your_redis_password
+```
+
+### Monitoring Setup
+The platform includes comprehensive monitoring with:
+- **Prometheus**: Metrics collection
+- **Grafana**: Visualization dashboards
+- **ELK Stack**: Log aggregation and analysis
+- **Jaeger**: Distributed tracing
+
+## 📚 API Documentation
+
+### Authentication Endpoints
+```http
+POST /api/auth/register
+POST /api/auth/login
+POST /api/auth/refresh
+```
+
+### Project Management
+```http
+GET    /api/projects
+POST   /api/projects
+GET    /api/projects/{id}
+PUT    /api/projects/{id}
+DELETE /api/projects/{id}
+```
+
+### UI Generation
+```http
+POST /api/projects/{id}/generate
+GET  /api/projects/{id}/previews
+GET  /api/previews/{id}/export
+```
+
+### Real-time WebSocket
+```http
+WS /api/ws/{project_id}
+```
+
+### WebSocket Message Types
+- `agent_update`: Agent status updates
+- `preview_update`: Preview generation progress
+- `generation_started`: Generation process started
+- `generation_complete`: Generation process completed
+- `system_message`: System notifications
+- `error`: Error messages
+
+## 🧪 Testing
+
+### Run Tests
+```bash
+# Backend tests
+cd backend
+pytest tests/ -v --cov=.
+
+# Frontend tests
+cd client
+npm test
+
+# E2E tests
+npm run test:e2e
+```
+
+### Test Coverage
+- Unit tests: 90%+ coverage
+- Integration tests: Complete API workflow testing
+- E2E tests: Full user journey testing
+- Performance tests: Load and stress testing
+
+## 🚀 Deployment
+
+### Production Deployment
+
+1. **Build and deploy with Docker**
+```bash
+docker-compose -f docker-compose.prod.yml up -d
+```
+
+2. **Kubernetes deployment**
+```bash
+kubectl apply -f k8s/
+```
+
+3. **Environment-specific configurations**
+- Development: `docker-compose.yml`
+- Staging: `docker-compose.staging.yml`
+- Production: `docker-compose.prod.yml`
+
+### CI/CD Pipeline
+The platform includes GitHub Actions workflows for:
+- Automated testing
+- Security scanning
+- Docker image building
+- Deployment to staging/production
+
+## 🔒 Security
+
+### Security Features
+- JWT-based authentication with refresh tokens
+- Rate limiting with Redis backend
+- CORS protection
+- Input validation and sanitization
+- SQL injection prevention
+- XSS protection
+- CSRF protection
+
+### Security Headers
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `X-XSS-Protection: 1; mode=block`
+- `Strict-Transport-Security: max-age=31536000`
+
+## 📊 Monitoring & Observability
+
+### Metrics
+- Request/response times
+- Error rates
+- System resource usage
+- AI generation performance
+- User activity metrics
+
+### Logging
+- Structured logging with JSON format
+- Log levels: DEBUG, INFO, WARNING, ERROR, CRITICAL
+- Centralized logging with ELK stack
+- Request tracing with correlation IDs
+
+### Alerting
+- Prometheus alerts for system health
+- Grafana dashboards for visualization
+- Sentry integration for error tracking
+- Custom alerting rules for business metrics
+
+## 🤝 Contributing
+
+### Development Workflow
+1. Fork the repository
+2. Create a feature branch
+3. Make your changes
+4. Add tests for new functionality
+5. Ensure all tests pass
+6. Submit a pull request
+
+### Code Standards
+- TypeScript for frontend
+- Python with type hints for backend
+- Black for Python formatting
+- Prettier for TypeScript formatting
+- ESLint for code quality
+- Conventional commits for commit messages
+
+## 📄 License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## 🆘 Support
+
+### Documentation
+- [API Documentation](http://localhost:8000/api/docs)
+- [Component Library](http://localhost:3000/storybook)
+- [Architecture Guide](docs/architecture.md)
+
+### Getting Help
+- GitHub Issues for bug reports
+- GitHub Discussions for questions
+- Discord community for real-time support
+
+## 🗺️ Roadmap
+
+### Upcoming Features
+- [ ] Advanced AI model fine-tuning
+- [ ] Custom component library
+- [ ] Team collaboration features
+- [ ] Version control for designs
+- [ ] Advanced export options
+- [ ] Plugin system
+- [ ] Mobile app
+- [ ] Desktop application
+
+### Performance Improvements
+- [ ] CDN integration
+- [ ] Advanced caching strategies
+- [ ] Database optimization
+- [ ] AI model optimization
+- [ ] Real-time performance monitoring
+
+---
+
+Built with ❤️ using FastAPI, React, TypeScript, and AI

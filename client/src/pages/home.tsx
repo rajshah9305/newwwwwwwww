@@ -1,199 +1,648 @@
-import { useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import AgentStatusPanel from "@/components/agent-status-panel";
-import ChatInterface from "@/components/chat-interface";
-import MultiPreviewPanel from "@/components/multi-preview-panel";
-import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { BrainCircuit, Settings, HelpCircle, Cpu, Zap, Activity } from "lucide-react";
-import { useWebSocket } from "@/hooks/use-websocket";
-import type { Agent, Project, Preview, ChatMessage } from "@shared/schema";
+import React, { useState, useEffect } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { Badge } from '../components/ui/badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { Progress } from '../components/ui/progress';
+import { 
+  Brain, 
+  Zap, 
+  Eye, 
+  Code, 
+  Download, 
+  Play, 
+  Pause, 
+  RefreshCw,
+  Users,
+  Activity,
+  CheckCircle,
+  Clock,
+  AlertCircle
+} from 'lucide-react';
 
-export default function Home() {
-  const [currentProject, setCurrentProject] = useState<Project | null>(null);
-  const [cerebrasModel, setCerebrasModel] = useState("llama-4-maverick-17b-128e-instruct");
-  
-  const { isConnected, lastMessage, sendMessage } = useWebSocket();
+// API functions
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
-  // Fetch agents
-  const { data: agents = [], isLoading: agentsLoading } = useQuery<Agent[]>({
-    queryKey: ['/api/agents'],
-  });
+const api = {
+  async request(endpoint: string, options: RequestInit = {}) {
+    const token = localStorage.getItem('token');
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...options.headers,
+      },
+    });
+    
+    if (!response.ok) {
+      throw new Error(`API Error: ${response.status}`);
+    }
+    
+    return response.json();
+  },
 
-  // Fetch projects
-  const { data: projects = [] } = useQuery<Project[]>({
-    queryKey: ['/api/projects'],
-  });
+  // Auth
+  async register(email: string, password: string, fullName: string) {
+    return this.request('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, full_name: fullName }),
+    });
+  },
 
-  // Fetch previews for current project
-  const { data: previews = [] } = useQuery<Preview[]>({
-    queryKey: ['/api/projects', currentProject?.id, 'previews'],
-    enabled: !!currentProject?.id,
-  });
+  async login(email: string, password: string) {
+    return this.request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  },
 
-  // Fetch chat messages for current project
-  const { data: messages = [] } = useQuery<ChatMessage[]>({
-    queryKey: ['/api/projects', currentProject?.id, 'messages'],
-    enabled: !!currentProject?.id,
-  });
+  // Projects
+  async getProjects() {
+    return this.request('/api/projects');
+  },
 
-  // Create default project on load
+  async createProject(name: string, description?: string) {
+    return this.request('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    });
+  },
+
+  // Previews
+  async getPreviews(projectId: string) {
+    return this.request(`/api/projects/${projectId}/previews`);
+  },
+
+  async startGeneration(projectId: string, prompt: string) {
+    return this.request(`/api/projects/${projectId}/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    });
+  },
+
+  // Agents
+  async getAgents() {
+    return this.request('/api/agents');
+  },
+
+  // Messages
+  async getMessages(projectId: string) {
+    return this.request(`/api/projects/${projectId}/messages`);
+  },
+
+  async sendMessage(projectId: string, content: string, sender: string = 'user') {
+    return this.request(`/api/projects/${projectId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ sender, content }),
+    });
+  },
+};
+
+// WebSocket hook
+function useWebSocket(projectId: string) {
+  const [isConnected, setIsConnected] = useState(false);
+  const [lastMessage, setLastMessage] = useState<any>(null);
+
   useEffect(() => {
-    if (projects.length === 0 && !currentProject) {
-      // Create a default project
-      fetch('/api/projects', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: 'CrewAI UI Generation Session',
-          description: 'Elite UI orchestration with 4 live previews',
-          status: 'active'
-        })
-      }).then(res => res.json()).then(project => {
-        setCurrentProject(project);
+    if (!projectId) {
+      setIsConnected(false);
+      return;
+    }
+    
+    // Check if user is authenticated
+    const token = localStorage.getItem('token');
+    if (!token) {
+      setIsConnected(false);
+      return;
+    }
+    
+    const wsUrl = API_BASE.replace('http://', 'ws://').replace('https://', 'wss://');
+    const ws = new WebSocket(`${wsUrl}/api/ws/${projectId}`);
+    
+    ws.onopen = () => {
+      console.log('WebSocket connected to project:', projectId);
+      setIsConnected(true);
+    };
+    
+    ws.onclose = (event) => {
+      console.log('WebSocket disconnected:', event.code, event.reason);
+      setIsConnected(false);
+    };
+    
+    ws.onerror = (error) => {
+      console.error('WebSocket error:', error);
+      setIsConnected(false);
+    };
+    
+    ws.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data);
+        console.log('WebSocket message received:', message);
+        setLastMessage(message);
+      } catch (error) {
+        console.error('WebSocket message parse error:', error);
+      }
+    };
+
+    return () => {
+      console.log('WebSocket cleanup for project:', projectId);
+      ws.close();
+    };
+  }, [projectId]);
+
+  return { isConnected, lastMessage };
+}
+
+// Auth component
+function AuthForm() {
+  const [isLogin, setIsLogin] = useState(true);
+  const [email, setEmail] = useState('test@example.com');
+  const [password, setPassword] = useState('password123');
+  const [fullName, setFullName] = useState('Test User');
+  const [isLoading, setIsLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsLoading(true);
+    
+    try {
+      console.log('Attempting auth:', { isLogin, email, password, fullName });
+      const response = isLogin 
+        ? await api.login(email, password)
+        : await api.register(email, password, fullName);
+      
+      console.log('Auth response:', response);
+      if (response.access_token) {
+        localStorage.setItem('token', response.access_token);
+        console.log('Token stored, reloading page...');
+        window.location.reload();
+      } else {
+        throw new Error('No access token received');
+      }
+    } catch (error) {
+      console.error('Auth error:', error);
+      alert(`Authentication failed: ${error}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <Card className="w-full max-w-md mx-auto">
+      <CardHeader>
+        <CardTitle className="text-2xl text-center">
+          {isLogin ? 'Welcome Back' : 'Create Account'}
+        </CardTitle>
+        <CardDescription className="text-center">
+          {isLogin ? 'Sign in to your account' : 'Sign up for a new account'}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {!isLogin && (
+            <div>
+              <label className="text-sm font-medium">Full Name</label>
+              <Input
+                type="text"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required={!isLogin}
+                className="mt-1"
+              />
+            </div>
+          )}
+          
+          <div>
+            <label className="text-sm font-medium">Email</label>
+            <Input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              className="mt-1"
+            />
+          </div>
+          
+          <div>
+            <label className="text-sm font-medium">Password</label>
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              className="mt-1"
+            />
+          </div>
+          
+          <Button type="submit" className="w-full" disabled={isLoading}>
+            {isLoading ? 'Loading...' : (isLogin ? 'Sign In' : 'Sign Up')}
+          </Button>
+          
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            onClick={() => setIsLogin(!isLogin)}
+          >
+            {isLogin ? "Don't have an account? Sign up" : "Already have an account? Sign in"}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Main dashboard component
+function Dashboard() {
+  const [currentProject, setCurrentProject] = useState<any>(null);
+  const [prompt, setPrompt] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const queryClient = useQueryClient();
+
+  // Queries
+  const { data: projects = [] } = useQuery({
+    queryKey: ['projects'],
+    queryFn: api.getProjects,
+  });
+
+  const { data: agents = [] } = useQuery({
+    queryKey: ['agents'],
+    queryFn: api.getAgents,
+  });
+
+  const { data: previews = [] } = useQuery({
+    queryKey: ['previews', currentProject?.id],
+    queryFn: () => api.getPreviews(currentProject.id),
+    enabled: !!currentProject,
+  });
+
+  const { data: messages = [] } = useQuery({
+    queryKey: ['messages', currentProject?.id],
+    queryFn: () => api.getMessages(currentProject.id),
+    enabled: !!currentProject,
+  });
+
+  // WebSocket connection - only connect when we have a project and user is authenticated
+  const { isConnected, lastMessage } = useWebSocket(currentProject?.id || '');
+
+  // Mutations
+  const createProjectMutation = useMutation({
+    mutationFn: ({ name, description }: { name: string; description?: string }) =>
+      api.createProject(name, description),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+    },
+  });
+
+  const startGenerationMutation = useMutation({
+    mutationFn: ({ projectId, prompt }: { projectId: string; prompt: string }) =>
+      api.startGeneration(projectId, prompt),
+    onSuccess: () => {
+      setIsGenerating(true);
+      queryClient.invalidateQueries({ queryKey: ['previews'] });
+      queryClient.invalidateQueries({ queryKey: ['agents'] });
+    },
+  });
+
+  const sendMessageMutation = useMutation({
+    mutationFn: ({ projectId, content }: { projectId: string; content: string }) =>
+      api.sendMessage(projectId, content),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['messages'] });
+    },
+  });
+
+  // Handle WebSocket messages
+  useEffect(() => {
+    if (lastMessage) {
+      if (lastMessage.type === 'preview_update') {
+        queryClient.invalidateQueries({ queryKey: ['previews'] });
+      }
+      if (lastMessage.type === 'agent_update') {
+        queryClient.invalidateQueries({ queryKey: ['agents'] });
+      }
+    }
+  }, [lastMessage, queryClient]);
+
+  // Create default project
+  useEffect(() => {
+    if (projects.length === 0 && !currentProject && !createProjectMutation.isPending) {
+      createProjectMutation.mutate({
+        name: 'My UI Project',
+        description: 'AI-generated UI designs',
       });
     } else if (projects.length > 0 && !currentProject) {
       setCurrentProject(projects[0]);
     }
-  }, [projects, currentProject]);
+  }, [projects, currentProject, createProjectMutation.isPending]);
 
-  const handleStartGeneration = (prompt: string) => {
-    if (!currentProject) return;
-    
-    // Send message via WebSocket
-    sendMessage({
-      type: 'start_generation',
+  const handleStartGeneration = () => {
+    if (currentProject && prompt.trim()) {
+      startGenerationMutation.mutate({
       projectId: currentProject.id,
-      prompt
-    });
-
-    // Also make HTTP request for backup
-    fetch(`/api/projects/${currentProject.id}/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt })
-    });
+        prompt: prompt.trim(),
+      });
+    }
   };
 
-  const completedPreviews = previews.filter(p => p.status === 'complete').length;
+  const completedPreviews = previews.filter((p: any) => p.status === 'complete').length;
   const totalPreviews = previews.length || 4;
 
   return (
-    <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden neural-bg">
-      {/* Top Navigation Bar */}
-      <nav className="h-14 glass-card border-b border-border/50 flex items-center justify-between px-3 sm:px-6 relative z-50 backdrop-blur-xl">
-        <div className="flex items-center space-x-2 sm:space-x-4 min-w-0">
-          <div className="flex items-center space-x-2">
-            <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center flex-shrink-0 float-animation">
-              <BrainCircuit className="w-5 h-5 text-primary-foreground" />
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
+      {/* Header */}
+      <header className="bg-white/80 backdrop-blur-sm border-b border-gray-200 sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between items-center h-16">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 bg-gradient-to-r from-blue-600 to-purple-600 rounded-lg flex items-center justify-center">
+                <Brain className="w-6 h-6 text-white" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold text-gray-900">UI Design Studio</h1>
+                <p className="text-sm text-gray-500">AI-Powered UI Generation</p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h1 className="font-semibold gradient-text text-sm sm:text-base truncate" data-testid="app-title">CrewAI Studio</h1>
-              <p className="text-xs text-muted-foreground hidden sm:block">Elite UI Orchestration Platform</p>
+            
+            <div className="flex items-center space-x-4">
+              <div className="flex items-center space-x-2">
+                <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'}`} />
+                <span className="text-sm text-gray-600">
+                  {isConnected ? 'Connected' : 'Disconnected'}
+                </span>
+                {currentProject && (
+                  <span className="text-xs text-gray-500">
+                    ({currentProject.name})
+                  </span>
+                )}
+              </div>
+              
+              <Button
+                variant="outline"
+                onClick={() => {
+                  console.log('Current state:', {
+                    isConnected,
+                    currentProject: currentProject?.id,
+                    token: localStorage.getItem('token') ? 'Present' : 'None'
+                  });
+                }}
+              >
+                Debug
+              </Button>
+              
+              <Button
+                variant="outline"
+                onClick={() => {
+                  localStorage.removeItem('token');
+                  window.location.reload();
+                }}
+              >
+                Logout
+              </Button>
             </div>
           </div>
         </div>
-        
-        <div className="flex items-center space-x-1 sm:space-x-2">
-          {/* Cerebras API Status */}
-          <div className="flex items-center space-x-1 sm:space-x-2 px-2 sm:px-3 py-1.5 glass-card rounded-xl hover-lift">
-            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${isConnected ? 'status-active' : 'bg-red-500'}`} />
-            <Cpu className="w-3 h-3 text-primary hidden sm:inline" />
-            <span className="text-xs font-medium text-secondary-foreground hidden sm:inline" data-testid="connection-status">
-              {isConnected ? 'Cerebras Online' : 'Offline'}
-            </span>
-            <span className="text-xs text-emerald-400 font-mono hidden lg:inline">15ms</span>
-          </div>
-          
-          {/* Model Selector */}
-          <Select value={cerebrasModel} onValueChange={setCerebrasModel}>
-            <SelectTrigger className="w-32 sm:w-48 lg:w-64 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="llama-4-maverick-17b-128e-instruct">llama-4-maverick-17b-128e-instruct</SelectItem>
-              <SelectItem value="llama3.1-70b">llama3.1-70b</SelectItem>
-              <SelectItem value="llama3.1-8b">llama3.1-8b</SelectItem>
-            </SelectContent>
-          </Select>
-          
-          {/* Action Buttons */}
-          <Button variant="ghost" size="sm" className="hidden sm:inline-flex" data-testid="button-settings">
-            <Settings className="w-4 h-4" />
-          </Button>
-          <Button variant="ghost" size="sm" className="hidden sm:inline-flex" data-testid="button-help">
-            <HelpCircle className="w-4 h-4" />
-          </Button>
-        </div>
-      </nav>
+      </header>
 
-      {/* Main Layout */}
-      <div className="flex flex-col lg:flex-row h-[calc(100vh-3.5rem)]">
-        {/* Mobile/Tablet: Stack vertically, Desktop: Side by side */}
-        
-        {/* Agent Status Panel - Top on mobile/tablet, Left on desktop */}
-        <div className="lg:block">
-          <AgentStatusPanel 
-            agents={agents} 
-            isLoading={agentsLoading}
-            onStartGeneration={handleStartGeneration}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <Tabs defaultValue="generation" className="space-y-6">
+          <TabsList className="grid w-full grid-cols-4">
+            <TabsTrigger value="generation">Generation</TabsTrigger>
+            <TabsTrigger value="previews">Previews</TabsTrigger>
+            <TabsTrigger value="agents">Agents</TabsTrigger>
+            <TabsTrigger value="chat">Chat</TabsTrigger>
+          </TabsList>
+
+          {/* Generation Tab */}
+          <TabsContent value="generation" className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center space-x-2">
+                  <Zap className="w-5 h-5" />
+                  <span>AI UI Generation</span>
+                </CardTitle>
+                <CardDescription>
+                  Describe your UI requirements and let AI generate multiple design variations
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Describe your UI</label>
+                  <Input
+                    placeholder="e.g., Create a modern landing page for a SaaS product with hero section, features, and pricing"
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    className="h-12"
           />
         </div>
 
-        {/* Chat Interface - Center on all screens */}
-        <div className="flex-1 min-h-0">
-          <ChatInterface 
-            messages={messages}
-            onSendMessage={handleStartGeneration}
-            isConnected={isConnected}
-            lastWebSocketMessage={lastMessage}
-          />
-        </div>
+                <Button
+                  onClick={handleStartGeneration}
+                  disabled={!prompt.trim() || isGenerating}
+                  className="w-full h-12"
+                >
+                  {isGenerating ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
+                      Generating...
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 mr-2" />
+                      Generate UI
+                    </>
+                  )}
+                </Button>
+              </CardContent>
+            </Card>
 
-        {/* Preview Panel - Bottom on mobile/tablet, Right on desktop */}
-        <div className="lg:block">
-          <MultiPreviewPanel 
-            previews={previews}
-            completedCount={completedPreviews}
-            totalCount={totalPreviews}
-          />
+            {/* Progress */}
+            {isGenerating && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center space-x-2">
+                    <Activity className="w-5 h-5" />
+                    <span>Generation Progress</span>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-medium">Overall Progress</span>
+                      <span className="text-sm text-gray-500">{completedPreviews}/{totalPreviews} Complete</span>
+                    </div>
+                    <Progress value={(completedPreviews / totalPreviews) * 100} className="h-2" />
         </div>
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
+
+          {/* Previews Tab */}
+          <TabsContent value="previews" className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {previews.map((preview: any) => (
+                <Card key={preview.id} className="overflow-hidden">
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-lg">{preview.name}</CardTitle>
+                      <Badge variant={preview.status === 'complete' ? 'default' : 'secondary'}>
+                        {preview.status}
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    {preview.status === 'complete' ? (
+                      <div className="space-y-3">
+                        <div className="aspect-video bg-gray-100 rounded-lg overflow-hidden">
+                          {preview.preview_html && (
+                            <iframe
+                              srcDoc={preview.preview_html}
+                              className="w-full h-full border-0"
+                              sandbox="allow-scripts allow-same-origin"
+                              title={`Preview: ${preview.name}`}
+                            />
+                          )}
       </div>
 
-      {/* Advanced Status Bar */}
-      <div className="h-8 glass-card border-t border-border/50 flex items-center justify-between px-2 sm:px-4 text-xs backdrop-blur-xl">
-        <div className="flex items-center space-x-2 sm:space-x-4">
-          <div className="flex items-center space-x-1">
-            <Activity className="w-3 h-3 text-emerald-400" />
-            <span className="gradient-text font-medium hidden sm:inline">CrewAI Studio v2.1</span>
+                        <div className="flex space-x-2">
+                          <Button size="sm" variant="outline" className="flex-1">
+                            <Eye className="w-4 h-4 mr-2" />
+                            View
+                          </Button>
+                          <Button size="sm" variant="outline" className="flex-1">
+                            <Code className="w-4 h-4 mr-2" />
+                            Code
+                          </Button>
+                          <Button size="sm" variant="outline" className="flex-1">
+                            <Download className="w-4 h-4 mr-2" />
+                            Export
+                          </Button>
           </div>
-          <span className="hidden sm:inline text-muted-foreground">•</span>
-          <div className="flex items-center space-x-1">
-            <div className="w-2 h-2 bg-emerald-400 rounded-full animate-pulse" />
-            <span data-testid="text-agents-count" className="text-emerald-400 font-medium">{agents.length} agents orchestrated</span>
           </div>
-          <span className="hidden md:inline text-muted-foreground">•</span>
-          <div className="hidden md:flex items-center space-x-1">
-            <Zap className="w-3 h-3 text-yellow-400" />
-            <span className="text-yellow-400 font-mono">15ms</span>
-          </div>
-        </div>
-        <div className="flex items-center space-x-2 sm:space-x-4">
-          <div className="hidden sm:flex items-center space-x-1">
-            <div className="w-16 h-1 bg-border rounded-full overflow-hidden">
-              <div className="w-3/10 h-full bg-gradient-to-r from-blue-400 to-emerald-400 rounded-full"></div>
-            </div>
-            <span className="text-blue-400 font-mono text-xs">RAM: 30%</span>
-          </div>
-          <span className="hidden lg:inline text-muted-foreground">•</span>
-          <div className="hidden lg:flex items-center space-x-1">
-            <div className="w-12 h-1 bg-border rounded-full overflow-hidden">
-              <div className="w-1/8 h-full bg-gradient-to-r from-purple-400 to-pink-400 rounded-full"></div>
-            </div>
-            <span className="text-purple-400 font-mono">1.2K/32K tokens</span>
+                    ) : (
+                      <div className="aspect-video bg-gray-100 rounded-lg flex items-center justify-center">
+                        <div className="text-center">
+                          <RefreshCw className="w-8 h-8 text-gray-400 animate-spin mx-auto mb-2" />
+                          <p className="text-sm text-gray-500">Generating...</p>
           </div>
         </div>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </TabsContent>
+
+          {/* Agents Tab */}
+          <TabsContent value="agents" className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {agents.map((agent: any) => (
+                <Card key={agent.id}>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="text-base">{agent.role}</CardTitle>
+                      <Badge variant={agent.status === 'active' ? 'default' : 'secondary'}>
+                        {agent.status}
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-sm">
+                        <span>Progress</span>
+                        <span>{agent.progress}%</span>
+                      </div>
+                      <Progress value={agent.progress} className="h-2" />
+          </div>
+                    
+                    {agent.current_task && (
+                      <p className="text-sm text-gray-600">{agent.current_task}</p>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </TabsContent>
+
+          {/* Chat Tab */}
+          <TabsContent value="chat" className="space-y-6">
+            <Card className="h-96 flex flex-col">
+              <CardHeader>
+                <CardTitle>Project Chat</CardTitle>
+                <CardDescription>Communicate with the AI agents</CardDescription>
+              </CardHeader>
+              <CardContent className="flex-1 flex flex-col">
+                <div className="flex-1 space-y-2 overflow-y-auto mb-4">
+                  {messages.map((message: any) => (
+                    <div key={message.id} className="flex space-x-2">
+                      <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
+                        <Users className="w-4 h-4 text-blue-600" />
+                      </div>
+                      <div className="flex-1">
+                        <p className="text-sm font-medium">{message.sender_name || message.sender}</p>
+                        <p className="text-sm text-gray-600">{message.content}</p>
+          </div>
+        </div>
+                  ))}
+                </div>
+                
+                <div className="flex space-x-2">
+                  <Input
+                    placeholder="Type your message..."
+                    onKeyPress={(e) => {
+                      if (e.key === 'Enter' && e.currentTarget.value.trim()) {
+                        sendMessageMutation.mutate({
+                          projectId: currentProject.id,
+                          content: e.currentTarget.value,
+                        });
+                        e.currentTarget.value = '';
+                      }
+                    }}
+                  />
+                  <Button
+                    onClick={() => {
+                      const input = document.querySelector('input[placeholder="Type your message..."]') as HTMLInputElement;
+                      if (input?.value.trim()) {
+                        sendMessageMutation.mutate({
+                          projectId: currentProject.id,
+                          content: input.value,
+                        });
+                        input.value = '';
+                      }
+                    }}
+                  >
+                    Send
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   );
+}
+
+// Main Home component
+export default function Home() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    setIsAuthenticated(!!token);
+  }, []);
+
+  if (!isAuthenticated) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 flex items-center justify-center p-4">
+        <AuthForm />
+      </div>
+    );
+  }
+
+  return <Dashboard />;
 }

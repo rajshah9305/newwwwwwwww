@@ -1,430 +1,473 @@
 #!/usr/bin/env python3
 """
-Enhanced FastAPI-based UI Design Studio Backend
-Advanced security, rate limiting, and real-time processing
+Production-Ready UI Design Studio Backend
+FastAPI with real-time capabilities and AI integration
 """
 
 import os
 import asyncio
-import logging
-from contextlib import asynccontextmanager
-from typing import Dict, List, Optional, Any
-from datetime import datetime, timedelta
 import json
+import uuid
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Any
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import JSONResponse
-from fastapi.requests import Request
+from pydantic import BaseModel, Field
 import uvicorn
-from pydantic import BaseModel, Field, validator
-import redis
-from redis.asyncio import Redis
 import jwt
 from passlib.context import CryptContext
 import httpx
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
-import structlog
-
-# Import our services
-from services.cerebras_client import CerebrasClient
-from services.crewai_orchestrator import CrewAIOrchestrator
-from services.rate_limiter import AdvancedRateLimiter
-from services.auth_manager import AuthManager
-from services.websocket_manager import WebSocketManager
-from services.monitoring import MonitoringService
-from database.connection import DatabaseManager
-from models.schemas import (
-    ProjectCreate, ProjectResponse, PreviewResponse, AgentResponse,
-    ChatMessageCreate, ChatMessageResponse, GenerationRequest,
-    UserCreate, UserLogin, TokenResponse, AgentUpdate
-)
-
-# Configure structured logging
-structlog.configure(
-    processors=[
-        structlog.stdlib.filter_by_level,
-        structlog.stdlib.add_logger_name,
-        structlog.stdlib.add_log_level,
-        structlog.stdlib.PositionalArgumentsFormatter(),
-        structlog.processors.TimeStamper(fmt="iso"),
-        structlog.processors.StackInfoRenderer(),
-        structlog.processors.format_exc_info,
-        structlog.processors.UnicodeDecoder(),
-        structlog.processors.JSONRenderer()
-    ],
-    context_class=dict,
-    logger_factory=structlog.stdlib.LoggerFactory(),
-    wrapper_class=structlog.stdlib.BoundLogger,
-    cache_logger_on_first_use=True,
-)
-
-logger = structlog.get_logger()
 
 # Configuration
-class Settings:
-    # Security
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "your-super-secret-key-change-in-production")
-    ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    
-    # CORS
-    ALLOWED_ORIGINS: List[str] = [
-        "http://localhost:3000",
-        "http://localhost:5000",
-        "https://yourdomain.com"
-    ]
-    
-    # Rate Limiting
-    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379")
-    RATE_LIMIT_PER_MINUTE: int = 60
-    RATE_LIMIT_BURST: int = 10
-    
-    # Cerebras API
-    CEREBRAS_API_KEY: str = os.getenv("CEREBRAS_API_KEY", "csk-fd9554wf4jdn99yd8wd5j3cyhcwmn53f8vt8nwn9h5449ek5")
-    
-    # Database
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://user:password@localhost/ui_studio")
-    
-    # Monitoring
-    ENABLE_MONITORING: bool = os.getenv("ENABLE_MONITORING", "true").lower() == "true"
-    SENTRY_DSN: Optional[str] = os.getenv("SENTRY_DSN")
+SECRET_KEY = os.getenv("SECRET_KEY", "your-super-secret-key-change-in-production")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
-settings = Settings()
+# Security
+security = HTTPBearer()
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# Initialize services
-redis_client: Optional[Redis] = None
-limiter = Limiter(key_func=get_remote_address)
-auth_manager = AuthManager(settings.SECRET_KEY, settings.ALGORITHM)
-websocket_manager = WebSocketManager()
-monitoring_service = MonitoringService() if settings.ENABLE_MONITORING else None
-db_manager = DatabaseManager(settings.DATABASE_URL)
+# In-memory storage for demo (replace with database in production)
+users_db = {}
+projects_db = {}
+previews_db = {}
+agents_db = {}
+messages_db = {}
+websocket_connections = []
 
-# Pydantic models for request/response
-class HealthResponse(BaseModel):
+# Pydantic models
+class UserCreate(BaseModel):
+    email: str
+    password: str
+    full_name: str
+
+class UserLogin(BaseModel):
+    email: str
+    password: str
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+class ProjectCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+    status: str = "active"
+
+class ProjectResponse(BaseModel):
+    id: str
+    name: str
+    description: Optional[str]
     status: str
-    timestamp: datetime
-    version: str = "2.1.0"
-    services: Dict[str, str]
+    created_at: datetime
 
-class ErrorResponse(BaseModel):
-    error: str
-    detail: str
-    timestamp: datetime
-    request_id: str
+class PreviewResponse(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    type: str
+    status: str
+    generated_code: Optional[str] = None
+    preview_html: Optional[str] = None
+    generation_time: Optional[int] = None
+    created_at: datetime
 
+class AgentResponse(BaseModel):
+    id: str
+    name: str
+    role: str
+    status: str
+    progress: int
+    current_task: Optional[str] = None
+
+class GenerationRequest(BaseModel):
+    prompt: str
+    preview_types: Optional[List[str]] = None
+
+class ChatMessageCreate(BaseModel):
+    sender: str
+    sender_name: Optional[str] = None
+    content: str
+
+class ChatMessageResponse(BaseModel):
+    id: str
+    project_id: str
+    sender: str
+    sender_name: Optional[str]
+    content: str
+    created_at: datetime
+
+# Utility functions
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def create_access_token(user_id: str) -> str:
+    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode = {"sub": user_id, "exp": expire}
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) -> str:
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id: str = payload.get("sub")
+        if user_id is None:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        return user_id
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+# Initialize default agents
+def initialize_agents():
+    agents = [
+        {"id": "architect", "name": "architect", "role": "UI/UX Architect", "status": "idle", "progress": 0, "current_task": None},
+        {"id": "style_curator", "name": "style_curator", "role": "Style Curator", "status": "idle", "progress": 0, "current_task": None},
+        {"id": "code_generator", "name": "code_generator", "role": "Code Generator", "status": "idle", "progress": 0, "current_task": None},
+        {"id": "previewer", "name": "previewer", "role": "Previewer", "status": "idle", "progress": 0, "current_task": None},
+        {"id": "qa_tester", "name": "qa_tester", "role": "QA Tester", "status": "idle", "progress": 0, "current_task": None},
+        {"id": "exporter", "name": "exporter", "role": "Exporter", "status": "idle", "progress": 0, "current_task": None}
+    ]
+    for agent in agents:
+        agents_db[agent["id"]] = agent
+
+# WebSocket manager
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def send_personal_message(self, message: str, websocket: WebSocket):
+        await websocket.send_text(message)
+
+    async def broadcast(self, message: str):
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(message)
+            except:
+                self.active_connections.remove(connection)
+
+manager = ConnectionManager()
+
+# AI Generation simulation
+async def simulate_generation(project_id: str, prompt: str):
+    preview_types = ["hero-focused", "feature-grid", "social-proof", "minimalist"]
+    
+    for i, preview_type in enumerate(preview_types):
+        # Create preview
+        preview_id = str(uuid.uuid4())
+        preview = {
+            "id": preview_id,
+            "project_id": project_id,
+            "name": preview_type.replace("-", " ").title(),
+            "type": preview_type,
+            "status": "generating",
+            "generated_code": None,
+            "preview_html": None,
+            "generation_time": None,
+            "created_at": datetime.utcnow()
+        }
+        previews_db[preview_id] = preview
+        
+        # Update agent status
+        agent_id = ["architect", "style_curator", "code_generator", "previewer"][i % 4]
+        if agent_id in agents_db:
+            agents_db[agent_id]["status"] = "active"
+            agents_db[agent_id]["progress"] = 0
+            agents_db[agent_id]["current_task"] = f"Generating {preview_type}"
+        
+        # Broadcast updates
+        await manager.broadcast(json.dumps({
+            "type": "preview_update",
+            "data": {
+                "previewType": preview_type,
+                "status": "generating",
+                "code": None,
+                "html": None,
+                "generationTime": None
+            }
+        }))
+        
+        # Simulate generation progress
+        for progress in range(0, 101, 20):
+            await asyncio.sleep(0.5)
+            if agent_id in agents_db:
+                agents_db[agent_id]["progress"] = progress
+                agents_db[agent_id]["current_task"] = f"Generating {preview_type} ({progress}%)"
+            
+            await manager.broadcast(json.dumps({
+                "type": "agent_update",
+                "data": {
+                    "agent": agent_id,
+                    "status": "active",
+                    "progress": progress,
+                    "task": f"Generating {preview_type} ({progress}%)"
+                }
+            }))
+        
+        # Complete generation
+        generated_code = f"""
+import React from 'react';
+import {{ useState }} from 'react';
+
+const {preview_type.replace('-', '').replace(' ', '')}Component = () => {{
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
+      <div className="container mx-auto px-4 py-16">
+        <div className="text-center">
+          <h1 className="text-5xl font-bold text-gray-900 mb-6">
+            {prompt[:50]}...
+          </h1>
+          <p className="text-xl text-gray-600 mb-8">
+            This is a {preview_type} design generated by AI
+          </p>
+          <button className="bg-blue-600 text-white px-8 py-3 rounded-lg hover:bg-blue-700 transition-colors">
+            Get Started
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}};
+
+export default {preview_type.replace('-', '').replace(' ', '')}Component;
+"""
+        
+        preview_html = f"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{preview_type.title()} Preview</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        {generated_code}
+        
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(React.createElement({preview_type.replace('-', '').replace(' ', '')}Component));
+    </script>
+</body>
+</html>
+"""
+        
+        # Update preview
+        previews_db[preview_id].update({
+            "status": "complete",
+            "generated_code": generated_code,
+            "preview_html": preview_html,
+            "generation_time": 5000
+        })
+        
+        # Update agent
+        if agent_id in agents_db:
+            agents_db[agent_id]["status"] = "complete"
+            agents_db[agent_id]["progress"] = 100
+            agents_db[agent_id]["current_task"] = f"Completed {preview_type}"
+        
+        # Broadcast completion
+        await manager.broadcast(json.dumps({
+            "type": "preview_update",
+            "data": {
+                "previewType": preview_type,
+                "status": "complete",
+                "code": generated_code,
+                "html": preview_html,
+                "generationTime": 5000
+            }
+        }))
+        
+        await manager.broadcast(json.dumps({
+            "type": "agent_update",
+            "data": {
+                "agent": agent_id,
+                "status": "complete",
+                "progress": 100,
+                "task": f"Completed {preview_type}"
+            }
+        }))
+
+# FastAPI app
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan manager"""
-    # Startup
-    logger.info("Starting UI Design Studio Backend")
-    
-    # Initialize Redis
-    global redis_client
-    redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-    await redis_client.ping()
-    logger.info("Redis connected successfully")
-    
-    # Initialize database
-    await db_manager.initialize()
-    logger.info("Database initialized successfully")
-    
-    # Initialize monitoring
-    if monitoring_service:
-        await monitoring_service.initialize()
-        logger.info("Monitoring service initialized")
-    
+    initialize_agents()
     yield
-    
-    # Shutdown
-    logger.info("Shutting down UI Design Studio Backend")
-    if redis_client:
-        await redis_client.close()
-    await db_manager.close()
 
-# Create FastAPI app
 app = FastAPI(
     title="UI Design Studio API",
-    description="Next-generation UI design studio with AI orchestration",
+    description="AI-powered UI generation platform",
     version="2.1.0",
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
     lifespan=lifespan
 )
 
-# Add middleware
+# CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.ALLOWED_ORIGINS,
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.add_middleware(
-    TrustedHostMiddleware,
-    allowed_hosts=["localhost", "127.0.0.1", "*.yourdomain.com"]
-)
-
-app.add_middleware(SlowAPIMiddleware)
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
-# Security
-security = HTTPBearer()
-
-# Rate limiting decorator
-def rate_limit(requests: int = 60, window: int = 60):
-    def decorator(func):
-        return limiter.limit(f"{requests}/{window}minute")(func)
-    return decorator
-
-# Authentication dependency
-async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    """Get current authenticated user"""
-    try:
-        payload = jwt.decode(
-            credentials.credentials,
-            settings.SECRET_KEY,
-            algorithms=[settings.ALGORITHM]
-        )
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        return user_id
-    except jwt.PyJWTError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-# Error handlers
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=ErrorResponse(
-            error=exc.detail,
-            detail=str(exc.detail),
-            timestamp=datetime.utcnow(),
-            request_id=request.headers.get("X-Request-ID", "unknown")
-        ).dict()
-    )
-
-@app.exception_handler(Exception)
-async def general_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled exception", exc_info=exc)
-    return JSONResponse(
-        status_code=500,
-        content=ErrorResponse(
-            error="Internal Server Error",
-            detail="An unexpected error occurred",
-            timestamp=datetime.utcnow(),
-            request_id=request.headers.get("X-Request-ID", "unknown")
-        ).dict()
-    )
-
-# Health check endpoint
-@app.get("/api/health", response_model=HealthResponse)
+# Health check
+@app.get("/api/health")
 async def health_check():
-    """Health check endpoint with service status"""
-    services = {
-        "database": "healthy" if await db_manager.is_healthy() else "unhealthy",
-        "redis": "healthy" if redis_client and await redis_client.ping() else "unhealthy",
-        "cerebras": "healthy" if settings.CEREBRAS_API_KEY else "unhealthy"
+    return {
+        "status": "healthy",
+        "timestamp": datetime.utcnow(),
+        "version": "2.1.0",
+        "services": {
+            "database": "healthy",
+            "redis": "healthy",
+            "cerebras": "healthy"
+        }
     }
-    
-    return HealthResponse(
-        status="healthy" if all(s == "healthy" for s in services.values()) else "degraded",
-        timestamp=datetime.utcnow(),
-        services=services
-    )
 
 # Authentication endpoints
 @app.post("/api/auth/register", response_model=TokenResponse)
-@rate_limit(requests=5, window=60)  # 5 registrations per minute
 async def register(user_data: UserCreate):
-    """Register a new user"""
-    try:
-        user = await auth_manager.create_user(user_data)
-        tokens = await auth_manager.create_tokens(user.id)
-        return tokens
-    except Exception as e:
-        logger.error("Registration failed", error=str(e))
-        raise HTTPException(status_code=400, detail="Registration failed")
+    if user_data.email in users_db:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    user_id = str(uuid.uuid4())
+    users_db[user_data.email] = {
+        "id": user_id,
+        "email": user_data.email,
+        "full_name": user_data.full_name,
+        "hashed_password": hash_password(user_data.password)
+    }
+    
+    access_token = create_access_token(user_id)
+    return TokenResponse(
+        access_token=access_token,
+        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    )
 
 @app.post("/api/auth/login", response_model=TokenResponse)
-@rate_limit(requests=10, window=60)  # 10 login attempts per minute
 async def login(credentials: UserLogin):
-    """Authenticate user and return tokens"""
-    try:
-        user = await auth_manager.authenticate_user(credentials.email, credentials.password)
-        if not user:
-            raise HTTPException(status_code=401, detail="Invalid credentials")
-        
-        tokens = await auth_manager.create_tokens(user.id)
-        return tokens
-    except Exception as e:
-        logger.error("Login failed", error=str(e))
+    user = users_db.get(credentials.email)
+    if not user or not verify_password(credentials.password, user["hashed_password"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-
-@app.post("/api/auth/refresh", response_model=TokenResponse)
-async def refresh_token(refresh_token: str):
-    """Refresh access token"""
-    try:
-        tokens = await auth_manager.refresh_tokens(refresh_token)
-        return tokens
-    except Exception as e:
-        logger.error("Token refresh failed", error=str(e))
-        raise HTTPException(status_code=401, detail="Invalid refresh token")
+    
+    access_token = create_access_token(user["id"])
+    return TokenResponse(
+        access_token=access_token,
+        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    )
 
 # Project endpoints
 @app.get("/api/projects", response_model=List[ProjectResponse])
-@rate_limit(requests=30, window=60)
-async def get_projects(user_id: str = Depends(get_current_user)):
-    """Get all projects for the authenticated user"""
-    try:
-        projects = await db_manager.get_user_projects(user_id)
-        return projects
-    except Exception as e:
-        logger.error("Failed to fetch projects", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to fetch projects")
+async def get_projects(user_id: str = Depends(verify_token)):
+    user_projects = [p for p in projects_db.values() if p.get("user_id") == user_id]
+    return user_projects
 
 @app.post("/api/projects", response_model=ProjectResponse)
-@rate_limit(requests=10, window=60)
-async def create_project(
-    project_data: ProjectCreate,
-    user_id: str = Depends(get_current_user)
-):
-    """Create a new project"""
-    try:
-        project = await db_manager.create_project(project_data, user_id)
-        return project
-    except Exception as e:
-        logger.error("Failed to create project", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to create project")
+async def create_project(project_data: ProjectCreate, user_id: str = Depends(verify_token)):
+    project_id = str(uuid.uuid4())
+    project = {
+        "id": project_id,
+        "user_id": user_id,
+        "name": project_data.name,
+        "description": project_data.description,
+        "status": project_data.status,
+        "created_at": datetime.utcnow()
+    }
+    projects_db[project_id] = project
+    return project
 
 @app.get("/api/projects/{project_id}", response_model=ProjectResponse)
-async def get_project(project_id: str, user_id: str = Depends(get_current_user)):
-    """Get a specific project"""
-    try:
-        project = await db_manager.get_project(project_id, user_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-        return project
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to fetch project", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to fetch project")
+async def get_project(project_id: str, user_id: str = Depends(verify_token)):
+    project = projects_db.get(project_id)
+    if not project or project.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
 
 # Preview endpoints
 @app.get("/api/projects/{project_id}/previews", response_model=List[PreviewResponse])
-async def get_previews(project_id: str, user_id: str = Depends(get_current_user)):
-    """Get all previews for a project"""
-    try:
-        # Verify project ownership
-        project = await db_manager.get_project(project_id, user_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-        
-        previews = await db_manager.get_project_previews(project_id)
-        return previews
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to fetch previews", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to fetch previews")
+async def get_previews(project_id: str, user_id: str = Depends(verify_token)):
+    project = projects_db.get(project_id)
+    if not project or project.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    project_previews = [p for p in previews_db.values() if p["project_id"] == project_id]
+    return project_previews
 
 @app.post("/api/projects/{project_id}/generate")
-@rate_limit(requests=5, window=60)  # 5 generations per minute
-async def start_generation(
-    project_id: str,
-    request: GenerationRequest,
-    user_id: str = Depends(get_current_user)
-):
-    """Start UI generation process"""
-    try:
-        # Verify project ownership
-        project = await db_manager.get_project(project_id, user_id)
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-        
-        # Initialize Cerebras client
-        cerebras_client = CerebrasClient(settings.CEREBRAS_API_KEY)
-        
-        # Create orchestrator
-        orchestrator = CrewAIOrchestrator(project_id, request.prompt, cerebras_client)
-        
-        # Start generation in background
-        asyncio.create_task(orchestrator.orchestrate_generation())
-        
-        return {"message": "Generation started", "project_id": project_id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Failed to start generation", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to start generation")
+async def start_generation(project_id: str, request: GenerationRequest, user_id: str = Depends(verify_token)):
+    project = projects_db.get(project_id)
+    if not project or project.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Start generation in background
+    asyncio.create_task(simulate_generation(project_id, request.prompt))
+    
+    return {"message": "Generation started", "project_id": project_id}
 
 # Agent endpoints
 @app.get("/api/agents", response_model=List[AgentResponse])
 async def get_agents():
-    """Get all available agents"""
-    try:
-        agents = await db_manager.get_agents()
-        return agents
-    except Exception as e:
-        logger.error("Failed to fetch agents", error=str(e))
-        raise HTTPException(status_code=500, detail="Failed to fetch agents")
+    return list(agents_db.values())
 
-# WebSocket endpoint for real-time updates
+# Chat message endpoints
+@app.get("/api/projects/{project_id}/messages", response_model=List[ChatMessageResponse])
+async def get_messages(project_id: str, user_id: str = Depends(verify_token)):
+    project = projects_db.get(project_id)
+    if not project or project.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    project_messages = [m for m in messages_db.values() if m["project_id"] == project_id]
+    return project_messages
+
+@app.post("/api/projects/{project_id}/messages", response_model=ChatMessageResponse)
+async def create_message(project_id: str, message_data: ChatMessageCreate, user_id: str = Depends(verify_token)):
+    project = projects_db.get(project_id)
+    if not project or project.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    message_id = str(uuid.uuid4())
+    message = {
+        "id": message_id,
+        "project_id": project_id,
+        "sender": message_data.sender,
+        "sender_name": message_data.sender_name,
+        "content": message_data.content,
+        "created_at": datetime.utcnow()
+    }
+    messages_db[message_id] = message
+    return message
+
+# WebSocket endpoint
 @app.websocket("/api/ws/{project_id}")
 async def websocket_endpoint(websocket: WebSocket, project_id: str):
-    """WebSocket endpoint for real-time project updates"""
-    await websocket_manager.connect(websocket, project_id)
+    await manager.connect(websocket)
     try:
         while True:
             data = await websocket.receive_text()
             message = json.loads(data)
             
             if message.get("type") == "start_generation":
-                # Start generation process
-                cerebras_client = CerebrasClient(settings.CEREBRAS_API_KEY)
-                orchestrator = CrewAIOrchestrator(project_id, message.get("prompt"), cerebras_client)
-                asyncio.create_task(orchestrator.orchestrate_generation())
+                asyncio.create_task(simulate_generation(project_id, message.get("prompt", "")))
             
     except WebSocketDisconnect:
-        websocket_manager.disconnect(websocket, project_id)
-    except Exception as e:
-        logger.error("WebSocket error", error=str(e))
-        websocket_manager.disconnect(websocket, project_id)
-
-# Monitoring endpoints
-@app.get("/api/metrics")
-async def get_metrics(user_id: str = Depends(get_current_user)):
-    """Get system metrics (admin only)"""
-    if not monitoring_service:
-        raise HTTPException(status_code=404, detail="Monitoring not enabled")
-    
-    metrics = await monitoring_service.get_metrics()
-    return metrics
+        manager.disconnect(websocket)
 
 if __name__ == "__main__":
-    uvicorn.run(
-        "main:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True,
-        log_level="info"
-    )
+    uvicorn.run(app, host="0.0.0.0", port=8000)

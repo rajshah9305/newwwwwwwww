@@ -2,31 +2,34 @@
   "version": 2,
   "builds": [
     {
-      "src": "dist/index.js",
-      "use": "@vercel/node"
+      "src": "client/package.json",
+      "use": "@vercel/static-build",
+      "config": {
+        "distDir": "dist"
+      }
     },
     {
-      "src": "client/dist/**",
-      "use": "@vercel/static"
+      "src": "backend/main.py",
+      "use": "@vercel/python"
     }
   ],
   "routes": [
     {
       "src": "/api/(.*)",
-      "dest": "/dist/index.js"
+      "dest": "/backend/main.py"
     },
     {
       "src": "/(.*)",
-      "dest": "/client/dist/$1"
+      "dest": "/client/$1"
     }
   ],
   "env": {
-    "NODE_ENV": "production"
+    "SECRET_KEY": "@secret_key",
+    "CEREBRAS_API_KEY": "@cerebras_api_key"
   },
   "functions": {
-    "dist/index.js": {
+    "backend/main.py": {
       "maxDuration": 30
     }
   }
 }
-
